@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+env/
+
+# Jittor 缓存与编译产物
+.cache/
+jittor_cache/
+*.pkl
+*.pth
+*.pt
+*.ckpt
+
+# 数据与实验结果
+data/
+datasets/
+outputs/
+runs/
+logs/
+wandb/
+*.log
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
