@@ -51,6 +51,8 @@ def main():
     model.update_fc(total_classes)
     model.fc.weight.assign(jt.array(fc["weight"]))
     model.fc.bias.assign(jt.array(fc["bias"]))
+    loaded_scaling = model.load_scaling_factors(ckpt_dir, args.task_id)
+    print(f"[INFO] task_id={args.task_id} | loaded_scaling={loaded_scaling}")
     model.eval()
 
     loader = dm.get_loader(

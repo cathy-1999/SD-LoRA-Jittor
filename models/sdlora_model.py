@@ -167,6 +167,44 @@ class SDLoRAViT(nn.Module):
                 weight=self.fc.weight.numpy(),
                 bias=self.fc.bias.numpy(),
             )
+        prev_vals = (
+            np.stack([p.numpy().reshape(-1)[0] for p in self.scaling_factor_prev]).astype(np.float32)
+            if len(self.scaling_factor_prev) > 0
+            else np.zeros((0,), dtype=np.float32)
+        )
+        np.savez(
+            save_dir / f"scaling_{self.task_id}.npz",
+            scaling_factor=self.scaling_factor.numpy().astype(np.float32),
+            scaling_factor_prev=prev_vals,
+        )
+
+    def load_scaling_factors(self, save_dir: Path, task_id: int) -> bool:
+        """Restore saved scaling_factor and scaling_factor_prev for `task_id`.
+
+        Returns True if a scaling checkpoint existed and was loaded, False otherwise.
+        For an eval model built with `task_id + 1`, the saved current scalar maps to
+        `scaling_factor_prev[task_id]` and earlier scalars map to `scaling_factor_prev[:task_id]`.
+        """
+        path = Path(save_dir) / f"scaling_{task_id}.npz"
+        if not path.exists():
+            return False
+        data = np.load(path)
+        sf_cur = data["scaling_factor"].astype(np.float32)
+        sf_prev = data["scaling_factor_prev"].astype(np.float32)
+
+        if self.task_id == task_id:
+            self.scaling_factor.assign(jt.array(sf_cur))
+            for i in range(min(len(self.scaling_factor_prev), len(sf_prev))):
+                self.scaling_factor_prev[i].assign(jt.array([sf_prev[i]], dtype=jt.float32))
+        elif self.task_id == task_id + 1:
+            for i in range(min(task_id, len(sf_prev))):
+                self.scaling_factor_prev[i].assign(jt.array([sf_prev[i]], dtype=jt.float32))
+            self.scaling_factor_prev[task_id].assign(jt.array(sf_cur))
+            # Zero out unused current-task scalar slot during eval of saved task_id
+            self.scaling_factor.assign(jt.zeros_like(self.scaling_factor))
+        else:
+            return False
+        return True
 
     def execute(self, x: jt.Var) -> dict:
         feat = self.backbone.forward_features(x)

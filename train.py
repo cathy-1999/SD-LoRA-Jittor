@@ -109,13 +109,15 @@ def train_continual(
             eval_model.update_fc(total_classes)
             eval_model.fc.weight.assign(jt.array(saved_fc["weight"]))
             eval_model.fc.bias.assign(jt.array(saved_fc["bias"]))
+            loaded_scaling = eval_model.load_scaling_factors(ckpt_dir, task_id)
             grouped = _evaluate(eval_model, test_loader, task_ranges)
             per_task_row = [grouped[f"{s:02d}-{e - 1:02d}"] for s, e in task_ranges]
             task_acc_history.append(per_task_row)
             stage_curve.append(grouped["total"])
             task_timings.append(0.0)
+            tag = "with scaling" if loaded_scaling else "default scaling=0.8"
             print(
-                f"[Task {task_id}] RESUMED from checkpoint | total={grouped['total']:.2f}% | grouped={grouped}",
+                f"[Task {task_id}] RESUMED from checkpoint ({tag}) | total={grouped['total']:.2f}% | grouped={grouped}",
                 flush=True,
             )
             del eval_model

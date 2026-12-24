@@ -1,0 +1,23 @@
+{
+  "exp_name": "sdlora_inr_t5",
+  "dataset": "imagenetr",
+  "init_cls": 40,
+  "increment": 40,
+  "seed": 1995,
+  "shuffle": true,
+  "rank": 10,
+  "init_scale": 0.8,
+  "init_epochs": 20,
+  "epochs": 20,
+  "init_lr": 0.01,
+  "lrate": 0.01,
+  "momentum": 0.9,
+  "weight_decay": 0.0,
+  "init_milestones": [10000],
+  "milestones": [10000],
+  "init_lr_decay": 0.0,
+  "lrate_decay": 0.0,
+  "batch_size": 64,
+  "eval_batch_size": 128,
+  "num_workers": 4
+}

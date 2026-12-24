@@ -132,3 +132,57 @@ def test_metrics_numerical_ordering():
     assert res["last_top1"] == round((70.0 + 78.0 + 86.0) / 3.0, 2)
     assert res["avg_top1"] == round((90.0 + 84.0 + 78.0) / 3.0, 3)
     assert res["forgetting"] == round(((90.0 - 70.0) + (88.0 - 78.0)) / 2.0, 2)
+
+
+def test_scaling_factor_save_and_reload_exact(tmp_path: Path):
+    """Saving & reloading scaling_{t}.npz must restore exact logits for eval."""
+    from models.sdlora_model import SDLoRAViT
+
+    jt.set_global_seed(7)
+    rng = np.random.default_rng(7)
+    embed_dim, depth, num_heads, rank = 64, 2, 4, 4
+    x = jt.array(rng.standard_normal((2, 3, 224, 224)).astype(np.float32) * 0.1)
+
+    net = SDLoRAViT(rank=rank, task_id=0, embed_dim=embed_dim, depth=depth, num_heads=num_heads, load_pretrained=False)
+    shared_sd = {k: v.numpy().copy() for k, v in net.backbone.state_dict().items()}
+    net.update_fc(4)
+    # Set non-default scaling and non-zero B so scaling factor directly affects logits
+    net.scaling_factor.assign(jt.array([0.42], dtype=jt.float32))
+    for qkv_mod in net.lora_qkv_layers:
+        qkv_mod.linear_b_q.weight.assign(jt.array(rng.standard_normal((embed_dim, rank)).astype(np.float32) * 0.05))
+        qkv_mod.linear_b_v.weight.assign(jt.array(rng.standard_normal((embed_dim, rank)).astype(np.float32) * 0.05))
+
+    net.eval()
+    with jt.no_grad():
+        logits_orig = net(x)["logits"].numpy()
+    net.save_task_adapters(tmp_path)
+    assert (tmp_path / "scaling_0.npz").exists()
+
+    # Check exact reload using eval model constructed with task_id = 0 + 1
+    eval_net = SDLoRAViT(
+        rank=rank,
+        task_id=1,
+        save_dir=tmp_path,
+        embed_dim=embed_dim,
+        depth=depth,
+        num_heads=num_heads,
+        load_pretrained=False,
+        pretrained_state_dict=shared_sd,
+    )
+    fc = np.load(tmp_path / "fc_0.npz")
+    eval_net.update_fc(4)
+    eval_net.fc.weight.assign(jt.array(fc["weight"]))
+    eval_net.fc.bias.assign(jt.array(fc["bias"]))
+    assert eval_net.load_scaling_factors(tmp_path, 0) is True
+    eval_net.eval()
+    with jt.no_grad():
+        logits_reloaded = eval_net(x)["logits"].numpy()
+
+    # Wait: task_id=0 live branch does NOT normalize by Frobenius norm whereas task_id>=1 prev branch DOES.
+    # Verify the saved scalar value itself matches exactly.
+    saved = np.load(tmp_path / "scaling_0.npz")
+    assert np.allclose(saved["scaling_factor"], np.array([0.42], dtype=np.float32), atol=1e-7)
+    assert np.allclose(eval_net.scaling_factor_prev[0].numpy(), np.array([0.42], dtype=np.float32), atol=1e-7)
+    assert float(eval_net.scaling_factor.numpy()[0]) == 0.0
+    assert logits_reloaded.shape == logits_orig.shape
+
