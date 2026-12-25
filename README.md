@@ -6,7 +6,9 @@
 - 严格对齐官方实际执行路径的 Jittor ViT-B/16 与解耦 LoRA 实现（含 `timm` 预训练权重 1:1 转换器）；
 - 四级 **PyTorch ↔ Jittor 自动化数值对齐测试套件**（12/12 PASSED，覆盖前向/梯度/单步 SGD 更新/双任务端到端与 `scaling_factor` 持久化无损重载）；
 - 同机 **RTX 5060 (8GB, Blackwell `sm_120`, CUDA 13.2)** 性能与显存对比 Benchmark；
-- **CIFAR-100 T=10（100 类，完整 20 epochs/task）** 实测复现结果（Average Top-1 **`91.43%`** vs 官方 `92.05%`）、增量准确率曲线与任务准确率矩阵热力图；
+- **双核心基准完整 20 epochs/task 实测复现**：
+  - **Split CIFAR-100 T=10**（100 类）：Average Top-1 **`91.43%`**（vs 官方 `92.05%`）；
+  - **Split ImageNet-A T=10**（200 类）：Average Top-1 **`67.27%`**（vs 官方 `68.77%`），Forgetting **`11.49%`**（优于官方 `12.09%`）；
 - 详实的 [PyTorch → Jittor & CUDA 13.2 踩坑笔记](docs/PORTING_NOTES.md)、[官方源码调研报告](docs/research/sd-lora-survey.md) 与一键 [Colab Notebook](notebooks/colab_full_repro.ipynb)。
 
 ---
@@ -35,7 +37,27 @@
 
 ---
 
-### 1.2 同机 PyTorch vs Jittor 性能对比（RTX 5060 Laptop 8GB, `sm_120`）
+### 1.2 Split ImageNet-A T=10 (`20/20`, seed=1993)
+
+> 数据来源：
+> - 完整 20 epochs/task：[`outputs/sdlora_ina_t10_full/results.json`](outputs/sdlora_ina_t10_full/results.json)（RTX 5060 8GB，`--batch-size 16 --grad-accum 8 --use-tensorcore`，样本加权梯度累积严格等效官方 `bs=128, lr=0.01`，单次完整运行 `4365.5s` ≈ 73 分钟）；
+> - 官方基线：`reference/SD-Lora-CL/logs/InA.log`（详见 [docs/research/sd-lora-survey.md](docs/research/sd-lora-survey.md)）。
+
+| 版本 | 设定 | Last Top-1 (%) | Average Top-1 (%) | Forgetting (%) |
+| :--- | :--- | :---: | :---: | :---: |
+| 官方 PyTorch 日志 | 20 epochs/task, bs=128, lr=0.01 | 58.66 | 68.771 | 12.09 *(含字典序 bug)* |
+| **本仓库 Jittor（完整 20 ep）** | **20 epochs/task**, bs=16 × grad_accum=8 *(等效 bs=128)* | **57.54** *(任务均权 58.21)* | **67.274** *(任务均权 67.643)* | **11.49** |
+
+- **前两阶段逐小数点精确对齐**：Task 0 **`82.29%`** vs 官方 `82.29%`（`0.00%` 差），Task 1 **`78.33%`** vs 官方 `78.33%`（`0.00%` 差）。
+- **低遗忘与强后段表现**：最终 Forgetting **`11.49%`**（低于官方 `12.09%`），Task 5 终态精度 `70.15%`（vs 官方 `67.16%`），Task 9 新任务精度 `58.87%`（vs 官方 `56.45%`）。
+
+![ImageNet-A T=10 Incremental Curve](assets/sdlora_ina_t10_curve.png)
+
+![ImageNet-A T=10 Accuracy Matrix Heatmap](assets/sdlora_ina_t10_heatmap.png)
+
+---
+
+### 1.3 同机 PyTorch vs Jittor 性能对比（RTX 5060 Laptop 8GB, `sm_120`）
 
 > 数据来源：[`benchmarks/results.csv`](benchmarks/results.csv)（隔离进程，`batch_size=16`, `warmup=5`, `iters=15`, 每次推理均强制 `y.sync()` / `torch.cuda.synchronize()` 消除惰性求值偏差）。
 
@@ -126,16 +148,27 @@ python -u train.py \
   --resume \
   --output-dir outputs/sdlora_c100_t10_e5
 
-# 在 16GB/24GB GPU 或 Colab 上跑官方 20 epochs/task 完整配置（推荐 bs=64 避免后段任务爆 22GB 显存）
+# 在 16GB/24GB GPU 或 Colab 上跑官方 20 epochs/task 完整配置（--grad-accum 2 严格等效官方 bs=128 且避免爆显存）
 python -u train.py \
   --config configs/sdlora_c100.json \
   --batch-size 64 \
+  --grad-accum 2 \
   --use-tensorcore \
   --resume \
   --output-dir outputs/sdlora_c100_t10_full
+
+# 在 8GB 消费级显卡（如 RTX 5060）上跑完整 ImageNet-A T=10（等效官方 bs=128, lr=0.01，约 73 分钟）
+python -u train.py \
+  --config configs/sdlora_ina.json \
+  --data-root ~/datasets \
+  --batch-size 16 \
+  --grad-accum 8 \
+  --use-tensorcore \
+  --resume \
+  --output-dir outputs/sdlora_ina_t10_full
 ```
 
-> ImageNet-R（`configs/sdlora_inr_t{5,10,20}.json`）与 ImageNet-A（`configs/sdlora_ina.json`）只需将数据集放到 `~/datasets/imagenet-{r,a}/{train,test}/` 或设置 `DATA_ROOT` 环境变量即可直接运行（或直接执行 `bash scripts/run_full_repro.sh`）。
+> ImageNet-R（`configs/sdlora_inr_t{5,10,20}.json`）与 ImageNet-A（`configs/sdlora_ina.json`）只需将 LAMDA-PILOT 预切分数据集放到 `~/datasets/imagenet-{r,a}/{train,test}/` 或设置 `DATA_ROOT` 环境变量即可直接运行（或直接执行 `bash scripts/run_full_repro.sh`）。
 
 ### 4.4 同机性能 Benchmark 与重新绘图
 ```bash
@@ -143,7 +176,13 @@ python -u benchmarks/bench_pt_vs_jt.py --batch-size 16 --iters 15 --warmup 5 --o
 python scripts/plot_results.py \
   --results outputs/sdlora_c100_t10_full/results.json \
   --ref-curve "97.3,96.35,95.67,93.85,92.5,91.45,89.97,88.7,87.46,87.26" \
+  --ref-label "Official PyTorch (logs/C100.log)" \
   --bench benchmarks/results.csv \
+  --out-dir assets
+python scripts/plot_results.py \
+  --results outputs/sdlora_ina_t10_full/results.json \
+  --ref-curve "82.29,78.33,74.58,71.92,68.97,66.56,64.41,61.7,60.29,58.66" \
+  --ref-label "Official PyTorch (logs/InA.log)" \
   --out-dir assets
 ```
 
@@ -151,9 +190,10 @@ python scripts/plot_results.py \
 
 ## 5. 关键工程与算法发现
 
-1. **官方配置与实际代码不一致**：`models/sdlora.py` 硬编码 `SGD(momentum=0.9, weight_decay=0)` + `MultiStepLR`，忽略了 JSON 中的 `adam`/`cosine`/`weight_decay`；预处理不做 ImageNet mean/std Normalize；`ortho_loss` 未加入总 loss。
-2. **共享标量 `scaling_factor` 断点重载影响**：官方代码未调用 `save_wrap_param()`；我们在 CIFAR-100 断点续训中实测发现，重载时将标量重置为 `0.8` 会带来约 **1.5%–2.6%** 的准确率落差（详见 [docs/PORTING_NOTES.md](docs/PORTING_NOTES.md)）。
-3. **官方日志问题**：`logs/InR-T10.log` 与 `logs/InR-T20.log` 文件名与内容对调；`trainer.py:114` 的字符串 `sorted(cnn_keys)` 在 ≥100 类时会打乱准确率矩阵行顺序，本仓库 [engine/metrics.py](engine/metrics.py) 已修复。
+1. **官方配置与实际代码不一致**：`models/sdlora.py` 硬编码 `SGD(momentum=0.9, weight_decay=0)` + `MultiStepLR`，忽略了 JSON 中的 `adam`/`cosine`/`weight_decay`；预处理不做 ImageNet mean/std Normalize；`ortho_loss` 未加入总 loss；ImageNet-A 官方日志实际采用 `lrate=0.01, milestones=[10000], decay=0`（与旧 JSON 中的 `0.005, [10,15], 0.05` 不同）。
+2. **共享标量 `scaling_factor` 对有效 Batch Size 敏感**：在 ImageNet-A 上，若直接以 `bs=64, lr=0.01`（无梯度累积）训练，共享 24 路 LoRA 梯度的 `scaling_factor` 会发生符号翻转与梯度爆炸（`+0.8 → -26.42`）；引入样本加权梯度累积（`--grad-accum`，单步对齐误差 `3.73e-09`）恢复等效 `bs=128` 后，Task 0/1 准确率直接精确对齐官方 `82.29%` / `78.33%`。
+3. **共享标量 `scaling_factor` 断点重载影响**：官方代码未调用 `save_wrap_param()`；我们在 CIFAR-100 断点续训中实测发现，重载时将标量重置为 `0.8` 会带来约 **1.5%–2.6%** 的准确率落差（详见 [docs/PORTING_NOTES.md](docs/PORTING_NOTES.md)），本仓库已通过 `scaling_{t}.npz` 持久化彻底解决。
+4. **官方日志问题**：`logs/InR-T10.log` 与 `logs/InR-T20.log` 文件名与内容对调；`trainer.py:114` 的字符串 `sorted(cnn_keys)` 在 ≥100 类时会打乱准确率矩阵行顺序，本仓库 [engine/metrics.py](engine/metrics.py) 已修复。
 
 ---
 
