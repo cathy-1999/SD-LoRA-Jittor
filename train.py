@@ -43,6 +43,7 @@ def train_continual(
     max_tasks: int = None,
     use_tensorcore: bool = False,
     resume: bool = False,
+    grad_accum: int = 1,
 ) -> dict:
     jt.flags.use_cuda = 1
     if use_tensorcore:
@@ -166,10 +167,14 @@ def train_continual(
         jt.sync_all(True)
         t0 = time.perf_counter()
         model.train()
+        n_train_samples = len(train_loader.dataset)
+        num_batches = len(train_loader)
+        micro_bs = int(cfg["batch_size"])
+        accum = max(1, int(grad_accum))
         for epoch in range(epochs):
             lr_now = _apply_multistep_lr(optimizer, base_lr, milestones, gamma, epoch)
             loss_sum, count = 0.0, 0
-            for images, targets in train_loader:
+            for bi, (images, targets) in enumerate(train_loader):
                 x = jt.array(images.numpy().astype(np.float32))
                 y = jt.array(targets.numpy().astype(np.int32))
                 logits = model(x)["logits"]
@@ -177,7 +182,16 @@ def train_continual(
                     loss = jt.nn.cross_entropy_loss(logits, y)
                 else:
                     loss = jt.nn.cross_entropy_loss(logits[:, known_classes:], y - known_classes)
-                optimizer.step(loss)
+                if accum == 1:
+                    optimizer.step(loss)
+                else:
+                    g_start = (bi // accum) * accum
+                    g_end = min(g_start + accum, num_batches)
+                    g_samples = min((g_start + accum) * micro_bs, n_train_samples) - g_start * micro_bs
+                    optimizer.backward(loss * (len(targets) / float(g_samples)))
+                    jt.sync([g for pg in optimizer.param_groups for g in pg.get("grads", [])])
+                    if bi == g_end - 1:
+                        optimizer.step()
                 loss_sum += float(loss.item()) * len(targets)
                 count += len(targets)
             if (epoch + 1) % 5 == 0 or epoch == 0 or epoch + 1 == epochs:
@@ -250,6 +264,7 @@ def main():
     parser.add_argument("--output-dir", type=str, default=None, help="Output directory (defaults to outputs/<exp_name>)")
     parser.add_argument("--data-root", type=str, default=None, help="Dataset root directory (defaults to ~/datasets)")
     parser.add_argument("--batch-size", type=int, default=None, help="Override train batch size")
+    parser.add_argument("--grad-accum", type=int, default=1, help="Gradient accumulation steps (effective batch = batch_size * grad_accum)")
     parser.add_argument("--epochs", type=int, default=None, help="Override epochs for all tasks")
     parser.add_argument("--max-tasks", type=int, default=None, help="Run only first N tasks (for smoke checks)")
     parser.add_argument("--use-tensorcore", action="store_true", help="Enable Jittor TensorCore acceleration")
@@ -271,6 +286,7 @@ def main():
         max_tasks=args.max_tasks,
         use_tensorcore=args.use_tensorcore,
         resume=args.resume,
+        grad_accum=args.grad_accum,
     )
 
 
