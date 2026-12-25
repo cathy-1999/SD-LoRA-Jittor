@@ -11,22 +11,49 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def plot_incremental_curve(res: dict, out_path: Path) -> None:
+def plot_incremental_curve(res: dict, out_path: Path, ref_curve=None, ref_label: str = "Official PyTorch") -> None:
     curve = res["stage_curve_top1"]
     tasks = np.arange(1, len(curve) + 1)
 
-    fig, ax = plt.subplots(figsize=(7.2, 4.5), dpi=180)
-    ax.plot(tasks, curve, marker="o", linewidth=2.4, markersize=7, color="#2563EB", label="SD-LoRA (Jittor)")
-    for t, acc in zip(tasks, curve):
-        ax.annotate(f"{acc:.1f}%", (t, acc), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=8)
+    fig, ax = plt.subplots(figsize=(7.6, 4.6), dpi=180)
+    if ref_curve is not None and len(ref_curve) == len(curve):
+        ax.plot(
+            tasks,
+            ref_curve,
+            marker="s",
+            linestyle="--",
+            linewidth=2.0,
+            markersize=6,
+            color="#64748B",
+            label=f"{ref_label} (Avg {np.mean(ref_curve):.2f}%)",
+        )
+        for t, acc in zip(tasks, ref_curve):
+            ax.annotate(f"{acc:.1f}%", (t, acc), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=7.5, color="#475569")
 
-    ax.set_title(f"{res['exp_name']} — Incremental Top-1 Accuracy Curve", fontsize=12, fontweight="bold")
+    jt_avg = float(np.mean(curve))
+    ax.plot(
+        tasks,
+        curve,
+        marker="o",
+        linewidth=2.4,
+        markersize=7,
+        color="#2563EB",
+        label=f"SD-LoRA Jittor (Avg {jt_avg:.2f}%)",
+    )
+    for t, acc in zip(tasks, curve):
+        offset_y = -14 if (ref_curve is not None and len(ref_curve) == len(curve) and acc <= ref_curve[t - 1] + 0.5) else 8
+        ax.annotate(f"{acc:.1f}%", (t, acc), textcoords="offset points", xytext=(0, offset_y), ha="center", fontsize=8, color="#1D4ED8", fontweight="bold")
+
+    all_vals = list(curve) + (list(ref_curve) if ref_curve is not None else [])
+    ep = res.get("config", {}).get("epochs")
+    ep_suffix = f" ({ep} ep/task)" if ep else ""
+    ax.set_title(f"{res['exp_name']} — Incremental Top-1 Accuracy Curve{ep_suffix}", fontsize=12, fontweight="bold")
     ax.set_xlabel("Task Stage (t)", fontsize=10)
     ax.set_ylabel("Cumulative Top-1 Accuracy (%)", fontsize=10)
     ax.set_xticks(tasks)
-    ax.set_ylim(max(0, min(curve) - 6), min(100.5, max(curve) + 5))
+    ax.set_ylim(max(0, min(all_vals) - 5), min(100.5, max(all_vals) + 4))
     ax.grid(True, linestyle="--", alpha=0.45)
-    ax.legend(frameon=True)
+    ax.legend(frameon=True, loc="lower left")
     fig.tight_layout()
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fig.savefig(out_path)
@@ -100,12 +127,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--results", type=str, required=True, help="Path to results.json")
     parser.add_argument("--bench", type=str, default=None, help="Optional path to benchmarks/results.csv")
+    parser.add_argument("--ref-curve", type=str, default=None, help="Optional comma-separated reference stage Top-1 curve")
+    parser.add_argument("--ref-label", type=str, default="Official PyTorch (logs/C100.log)", help="Label for reference curve")
     parser.add_argument("--out-dir", type=str, default="assets")
     args = parser.parse_args()
 
     res = json.loads(Path(args.results).read_text(encoding="utf-8"))
+    ref_curve = [float(x.strip()) for x in args.ref_curve.split(",")] if args.ref_curve else None
     out_dir = Path(args.out_dir)
-    plot_incremental_curve(res, out_dir / f"{res['exp_name']}_curve.png")
+    plot_incremental_curve(res, out_dir / f"{res['exp_name']}_curve.png", ref_curve=ref_curve, ref_label=args.ref_label)
     plot_task_heatmap(res, out_dir / f"{res['exp_name']}_heatmap.png")
     print(f"[SAVED] {out_dir / (res['exp_name'] + '_curve.png')}")
     print(f"[SAVED] {out_dir / (res['exp_name'] + '_heatmap.png')}")
