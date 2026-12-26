@@ -6,14 +6,23 @@
 - 严格对齐官方实际执行路径的 Jittor ViT-B/16 与解耦 LoRA 实现（含 `timm` 预训练权重 1:1 转换器）；
 - 四级 **PyTorch ↔ Jittor 自动化数值对齐测试套件**（12/12 PASSED，覆盖前向/梯度/单步 SGD 更新/双任务端到端与 `scaling_factor` 持久化无损重载）；
 - 同机 **RTX 5060 (8GB, Blackwell `sm_120`, CUDA 13.2)** 性能与显存对比 Benchmark；
-- **双核心基准完整 20 epochs/task 实测复现**：
+- **论文三大核心基准完整 20 epochs/task 实测复现**（涵盖全部官方主表可运行数据集）：
   - **Split CIFAR-100 T=10**（100 类）：Average Top-1 **`91.43%`**（vs 官方 `92.05%`）；
+  - **Split ImageNet-R T=10**（200 类）：Average Top-1 **`82.32%`**（vs 官方 `82.59%`，仅差 **`0.27%`**），Last Top-1 **`77.78%`**（vs 官方 `78.17%`）；
   - **Split ImageNet-A T=10**（200 类）：Average Top-1 **`67.27%`**（vs 官方 `68.77%`），Forgetting **`11.49%`**（优于官方 `12.09%`）；
-- 详实的 [PyTorch → Jittor & CUDA 13.2 踩坑笔记](docs/PORTING_NOTES.md)、[官方源码调研报告](docs/research/sd-lora-survey.md) 与一键 [Colab Notebook](notebooks/colab_full_repro.ipynb)。
+- 详实的 [PyTorch → Jittor & CUDA 13.2 踩坑笔记](docs/PORTING_NOTES.md)、[官方源码调研报告](docs/research/sd-lora-survey.md) 与一键 Colab Notebooks（[CIFAR-100](notebooks/colab_full_repro.ipynb) / [ImageNet-R](notebooks/colab_imagenet_r.ipynb)）。
 
 ---
 
 ## 1. 复现结果总览
+
+### 三大核心基准汇总（Full 20 epochs/task）
+
+| 基准 | 类别 / 任务 | 官方 PyTorch (`Last / Avg`) | **本仓库 Jittor (`Last / Avg`)** | Average 偏差 | 日志来源 |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **Split CIFAR-100 T=10** | 100 / 10 | `87.26% / 92.051%` | **`85.75% / 91.426%`** | `-0.625%` | [`outputs/sdlora_c100_t10_full/results.json`](outputs/sdlora_c100_t10_full/results.json) |
+| **Split ImageNet-R T=10** | 200 / 10 | `78.17% / 82.587%` | **`77.78% / 82.318%`** | **`-0.269%`** | [`outputs/sdlora_inr_t10_full/results.json`](outputs/sdlora_inr_t10_full/results.json) |
+| **Split ImageNet-A T=10** | 200 / 10 | `58.66% / 68.771%` | **`57.54% / 67.274%`** | `-1.497%` | [`outputs/sdlora_ina_t10_full/results.json`](outputs/sdlora_ina_t10_full/results.json) |
 
 ### 1.1 Split CIFAR-100 T=10 (`10/10`, seed=1994)
 
@@ -37,7 +46,27 @@
 
 ---
 
-### 1.2 Split ImageNet-A T=10 (`20/20`, seed=1993)
+### 1.2 Split ImageNet-R T=10 (`20/20`, seed=1996)
+
+> 数据来源：
+> - 完整 20 epochs/task：[`outputs/sdlora_inr_t10_full/results.json`](outputs/sdlora_inr_t10_full/results.json)（Google Colab L4，`--batch-size 64 --grad-accum 2 --use-tensorcore`，样本加权梯度累积严格等效官方 `bs=128, lr=0.008`，单次无中断跑完 10 任务共 `9542.7s` ≈ 2.65 小时）；
+> - 官方基线：`reference/SD-Lora-CL/logs/InR-T20.log`（实际为 T=10，详见 [docs/research/sd-lora-survey.md](docs/research/sd-lora-survey.md)）。
+
+| 版本 | 设定 | Last Top-1 (%) | Average Top-1 (%) | Forgetting (%) |
+| :--- | :--- | :---: | :---: | :---: |
+| 官方 PyTorch 日志 | 20 epochs/task, bs=128, lr=0.008 | 78.17 | 82.587 | 6.11 *(含字典序 bug)* |
+| **本仓库 Jittor（完整 20 ep）** | **20 epochs/task**, bs=64 × grad_accum=2 *(等效 bs=128)* | **77.78** *(任务均权 77.90)* | **82.318** *(任务均权 82.452)* | **7.28** |
+
+- **全 10 阶段极高精度复现**：Average Top-1 **`82.318%`** vs 官方 `82.587%`（仅差 **`-0.269%`**），Last Top-1 **`77.78%`** vs 官方 `78.17%`（仅差 **`-0.39%`**）。
+- **逐阶段高度贴合**：Task 0 **`89.24%`** vs `89.24%`（`0.00%` 差）、Task 2 **`86.98%`** vs `86.43%`（**`+0.55%`**）、Task 3 **`83.99%`** vs `84.04%`（`-0.05%`）、Task 6 **`79.68%`** vs `79.68%`（`0.00%` 差）。
+
+![ImageNet-R T=10 Incremental Curve](assets/sdlora_inr_t10_curve.png)
+
+![ImageNet-R T=10 Accuracy Matrix Heatmap](assets/sdlora_inr_t10_heatmap.png)
+
+---
+
+### 1.3 Split ImageNet-A T=10 (`20/20`, seed=1993)
 
 > 数据来源：
 > - 完整 20 epochs/task：[`outputs/sdlora_ina_t10_full/results.json`](outputs/sdlora_ina_t10_full/results.json)（RTX 5060 8GB，`--batch-size 16 --grad-accum 8 --use-tensorcore`，样本加权梯度累积严格等效官方 `bs=128, lr=0.01`，单次完整运行 `4365.5s` ≈ 73 分钟）；
@@ -57,7 +86,7 @@
 
 ---
 
-### 1.3 同机 PyTorch vs Jittor 性能对比（RTX 5060 Laptop 8GB, `sm_120`）
+### 1.4 同机 PyTorch vs Jittor 性能对比（RTX 5060 Laptop 8GB, `sm_120`）
 
 > 数据来源：[`benchmarks/results.csv`](benchmarks/results.csv)（隔离进程，`batch_size=16`, `warmup=5`, `iters=15`, 每次推理均强制 `y.sync()` / `torch.cuda.synchronize()` 消除惰性求值偏差）。
 
@@ -115,7 +144,8 @@
 │   ├── run_full_repro.sh       # 全数据集一键复现脚本
 │   └── plot_results.py         # 增量曲线 / 热力图 / 性能对比图绘制脚本
 ├── notebooks/
-│   └── colab_full_repro.ipynb  # Google Colab 一键复现 Notebook
+│   ├── colab_full_repro.ipynb  # Google Colab 一键复现 Notebook（CIFAR-100 T=10）
+│   └── colab_imagenet_r.ipynb  # Google Colab 一键复现 Notebook（ImageNet-R T=10）
 ├── assets/                     # 已生成的实验图表 PNG
 ├── train.py                    # 支持 --resume 断点续训与 --use-tensorcore 的训练入口
 └── eval.py                     # 已保存 checkpoint 独立评测入口
@@ -180,6 +210,11 @@ python scripts/plot_results.py \
   --bench benchmarks/results.csv \
   --out-dir assets
 python scripts/plot_results.py \
+  --results outputs/sdlora_inr_t10_full/results.json \
+  --ref-curve "89.24,86.79,86.43,84.04,82.35,80.95,79.68,79.29,78.93,78.17" \
+  --ref-label "Official PyTorch (logs/InR-T20.log)" \
+  --out-dir assets
+python scripts/plot_results.py \
   --results outputs/sdlora_ina_t10_full/results.json \
   --ref-curve "82.29,78.33,74.58,71.92,68.97,66.56,64.41,61.7,60.29,58.66" \
   --ref-label "Official PyTorch (logs/InA.log)" \
@@ -190,7 +225,7 @@ python scripts/plot_results.py \
 
 ## 5. 关键工程与算法发现
 
-1. **官方配置与实际代码不一致**：`models/sdlora.py` 硬编码 `SGD(momentum=0.9, weight_decay=0)` + `MultiStepLR`，忽略了 JSON 中的 `adam`/`cosine`/`weight_decay`；预处理不做 ImageNet mean/std Normalize；`ortho_loss` 未加入总 loss；ImageNet-A 官方日志实际采用 `lrate=0.01, milestones=[10000], decay=0`（与旧 JSON 中的 `0.005, [10,15], 0.05` 不同）。
+1. **官方配置与实际代码/日志不一致**：`models/sdlora.py` 硬编码 `SGD(momentum=0.9, weight_decay=0)` + `MultiStepLR`，忽略了 JSON 中的 `adam`/`cosine`/`weight_decay`；预处理不做 ImageNet mean/std Normalize；`ortho_loss` 未加入总 loss；ImageNet-A 官方日志实际采用 `lrate=0.01, milestones=[10000], decay=0`；ImageNet-R T=10 官方日志（`InR-T20.log`）实际使用 `lr=0.008`，且虽然头部打印 `seed: 1995`，实际 200 类排列对应 `np.random.seed(1996)`。
 2. **共享标量 `scaling_factor` 对有效 Batch Size 敏感**：在 ImageNet-A 上，若直接以 `bs=64, lr=0.01`（无梯度累积）训练，共享 24 路 LoRA 梯度的 `scaling_factor` 会发生符号翻转与梯度爆炸（`+0.8 → -26.42`）；引入样本加权梯度累积（`--grad-accum`，单步对齐误差 `3.73e-09`）恢复等效 `bs=128` 后，Task 0/1 准确率直接精确对齐官方 `82.29%` / `78.33%`。
 3. **共享标量 `scaling_factor` 断点重载影响**：官方代码未调用 `save_wrap_param()`；我们在 CIFAR-100 断点续训中实测发现，重载时将标量重置为 `0.8` 会带来约 **1.5%–2.6%** 的准确率落差（详见 [docs/PORTING_NOTES.md](docs/PORTING_NOTES.md)），本仓库已通过 `scaling_{t}.npz` 持久化彻底解决。
 4. **官方日志问题**：`logs/InR-T10.log` 与 `logs/InR-T20.log` 文件名与内容对调；`trainer.py:114` 的字符串 `sorted(cnn_keys)` 在 ≥100 类时会打乱准确率矩阵行顺序，本仓库 [engine/metrics.py](engine/metrics.py) 已修复。

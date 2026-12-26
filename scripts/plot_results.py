@@ -28,7 +28,8 @@ def plot_incremental_curve(res: dict, out_path: Path, ref_curve=None, ref_label:
             label=f"{ref_label} (Avg {np.mean(ref_curve):.2f}%)",
         )
         for t, acc in zip(tasks, ref_curve):
-            ax.annotate(f"{acc:.1f}%", (t, acc), textcoords="offset points", xytext=(0, 8), ha="center", fontsize=7.5, color="#475569")
+            ref_y = -14 if acc < curve[t - 1] - 0.1 else 8
+            ax.annotate(f"{acc:.1f}%", (t, acc), textcoords="offset points", xytext=(0, ref_y), ha="center", fontsize=7.5, color="#475569")
 
     jt_avg = float(np.mean(curve))
     ax.plot(
@@ -41,7 +42,7 @@ def plot_incremental_curve(res: dict, out_path: Path, ref_curve=None, ref_label:
         label=f"SD-LoRA Jittor (Avg {jt_avg:.2f}%)",
     )
     for t, acc in zip(tasks, curve):
-        offset_y = -14 if (ref_curve is not None and len(ref_curve) == len(curve) and acc <= ref_curve[t - 1] + 0.5) else 8
+        offset_y = 8 if (ref_curve is None or len(ref_curve) != len(curve) or acc > ref_curve[t - 1] + 0.1) else -14
         ax.annotate(f"{acc:.1f}%", (t, acc), textcoords="offset points", xytext=(0, offset_y), ha="center", fontsize=8, color="#1D4ED8", fontweight="bold")
 
     all_vals = list(curve) + (list(ref_curve) if ref_curve is not None else [])
